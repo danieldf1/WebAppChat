@@ -1,0 +1,174 @@
+CONTEXT & OBJECTIVE
+Create a full-stack application that functions as an intelligent chatbot with:
+
+Ability to upload and organize PDFs (books, documents) and extract their text.
+
+Semantic search within PDFs using local embeddings (no paid APIs).
+
+Real-time web search across multiple engines (Google, Bing, etc.) using free APIs or ethical scraping.
+
+Automatic response generation based on local or web context.
+
+Modern, responsive interface with user authentication.
+
+TECHNOLOGIES & TOOLS (NO PAID APIS)
+Frontend: React with TypeScript + Tailwind CSS + shadcn/ui.
+
+Backend: Node.js with Express (if needed) or Supabase functions.
+
+Database: Supabase (PostgreSQL) with pgvector for embeddings.
+
+PDF Processing: pdf-parse library for text extraction.
+
+Embeddings: Local model all-MiniLM-L6-v2 with @xenova/transformers.
+
+Web Search: Free APIs:
+
+Brave Search API (free tier: 2000 requests/month).
+
+DuckDuckGo API (no API key required, but may be unstable).
+
+Response Generation: Optional local model (e.g., small GPT-2) or simply display relevant snippets.
+
+Deployment: Lovable (with environment variable configuration).
+
+PHASE 1: PROJECT INITIAL SETUP
+plaintext
+Create a full-stack project in Lovable with:
+- Frontend: React + TypeScript + Vite.
+- Styling: Tailwind CSS and shadcn/ui components.
+- Backend: Supabase for database, authentication, and storage.
+- Key dependencies: pdf-parse, @xenova/transformers, axios, react-query.
+- Environment variables: VITE_SUPABASE_URL, VITE_SUPABASE_ANON_KEY, VITE_BRAVE_API_KEY (optional).
+
+Folder structure:
+- /src/components/ → React components (PDFUploader, ChatInterface, etc.).
+- /src/lib/ → Supabase configuration, local AI models.
+- /src/types/ → TypeScript types.
+- /src/utils/ → Utilities (PDF extraction, embeddings).
+PHASE 2: DATABASE & STORAGE WITH SUPABASE
+plaintext
+Configure the following tables in Supabase:
+
+1. 'documents' table:
+   - id (uuid, primary key)
+   - user_id (uuid, foreign key to auth.users)
+   - filename (text)
+   - file_path (text)
+   - category (text)
+   - extracted_text (text)
+   - embeddings (vector(384))  // For all-MiniLM-L6-v2 model (384 dimensions)
+   - created_at (timestamp)
+
+2. 'chats' table:
+   - id (uuid, primary key)
+   - user_id (uuid, foreign key to auth.users)
+   - message (text)
+   - is_user_message (boolean)
+   - source (text)  // 'pdf', 'web', or 'unknown'
+   - created_at (timestamp)
+
+3. Enable the 'pgvector' extension in Supabase for storing embeddings.
+PHASE 3: PDF UPLOAD & PROCESSING
+plaintext
+Create a 'PDFUploader' component with:
+- Drag-and-drop for multiple PDF uploads.
+- Category selection (dropdown).
+- Upload progress and validation (PDFs only, max 10MB).
+
+Implement text extraction:
+- Use the `pdf-parse` library to extract text from PDFs.
+- Store the text in the 'documents' table in Supabase.
+- Generate embeddings from the text using the local `Xenova/all-MiniLM-L6-v2` model:
+   - Install `@xenova/transformers`.
+   - Convert text to embedding and store it in the 'embeddings' column.
+PHASE 4: SEMANTIC SEARCH IN PDFs (LOCAL EMBEDDINGS)
+plaintext
+Implement PDF search with local embeddings:
+
+1. Function `searchInPDFs(userQuery: string, userId: string)`:
+   - Convert the user's query to an embedding using the local model.
+   - Perform a cosine similarity search in the database (pgvector) to find the most relevant text chunks.
+   - Return the top 3 most similar text chunks.
+
+2. Similarity logic:
+   - Use the query `SELECT * FROM documents ORDER BY embeddings <=> $1 LIMIT 3` in Supabase.
+   - Consider a minimum similarity score of 0.7 for valid results.
+PHASE 5: WEB SEARCH WITH FREE APIS
+plaintext
+Integrate web search using free APIs:
+
+1. Brave Search API (recommended):
+   - Free registration for an API key (2000 requests/month).
+   - Endpoint: `https://api.search.brave.com/res/v1/web/search`.
+   - Configure environment variable `VITE_BRAVE_API_KEY`.
+
+2. DuckDuckGo API (alternative):
+   - No API key required, but may be unstable.
+   - Use a library like `duckduckgo-scraper` or similar.
+
+3. Function `searchWeb(query: string)`:
+   - Make a request to the chosen API.
+   - Process results (title, URL, snippet).
+   - Return the top 5 results.
+PHASE 6: CHATBOT CORE LOGIC
+plaintext
+Chatbot response flow:
+
+1. Receive user's question.
+2. Search local PDFs (using embeddings):
+   - If results with similarity > 0.7 are found, display those chunks.
+   - If no results, perform a web search.
+3. For web search:
+   - Obtain results from Brave Search or DuckDuckGo.
+   - Display snippets with sources (title and URL).
+4. Save all interactions to the 'chats' table.
+5. Display responses in the interface, indicating the source (PDF or web).
+PHASE 7: USER INTERFACE
+plaintext
+Main components:
+
+1. <AuthComponent>: Login/registration with Supabase Auth.
+2. <PDFManager>: PDF management (upload, view, delete) with drag-and-drop.
+3. <ChatInterface>:
+   - Chat bubbles with different styles for user and chatbot.
+   - Text input and send button.
+   - "Typing" indicator during searches.
+   - Display response sources: "According to [PDF] or [Web]".
+4. <SearchSettings>: Allow configuring preferred search engines.
+PHASE 8: DEPLOYMENT & CONFIGURATION
+plaintext
+Configuration for Lovable:
+
+1. Required environment variables:
+   - VITE_SUPABASE_URL
+   - VITE_SUPABASE_ANON_KEY
+   - VITE_BRAVE_API_KEY (optional, if using Brave Search)
+
+2. Deployment instructions:
+   - Lovable should automatically install dependencies.
+   - Ensure the pgvector extension is enabled in Supabase.
+   - Test PDF upload and search functionality.
+
+3. Notes:
+   - The embeddings model will download automatically with @xenova/transformers.
+   - Brave Search API requires free registration to obtain a key.
+COMPLETE APPLICATION FLOW
+plaintext
+1. User registers/logs in.
+2. Uploads PDFs via drag-and-drop interface.
+3. PDFs are processed: text extraction and embedding generation.
+4. User asks a question in the chat.
+5. The system:
+   - Searches local PDFs using embeddings.
+   - If not found, searches the web using Brave Search.
+6. Displays results with clear sources.
+7. Saves chat history.
+TECHNICAL NOTES & LIMITATIONS
+Local embeddings: The all-MiniLM-L6-v2 model is lightweight (80MB) and runs on CPU, but may be slow on low-end devices.
+
+Web search: Brave Search API is free with limits. DuckDuckGo may be an alternative but is less reliable.
+
+Response generation: To avoid paid APIs, no large language model is used. Instead, relevant snippets are displayed directly.
+
+Scalability: Supabase and pgvector handle thousands of documents well. For more, consider optimizations.

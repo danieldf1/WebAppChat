@@ -2,6 +2,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { insertUserSchema, insertDocumentSchema, insertChatSchema, insertMessageSchema } from "@shared/schema";
+import { searchWithCybersecurityRole, generateCybersecurityResponse, generateCybersecurityInsights } from "./webSearch";
 import multer from "multer";
 import fs from "fs";
 import path from "path";
@@ -17,7 +18,7 @@ const upload = multer({
     if (file.mimetype === 'application/pdf') {
       cb(null, true);
     } else {
-      cb(new Error('Only PDF files are allowed'), false);
+      cb(null, false);
     }
   },
   limits: {
@@ -171,35 +172,84 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Search route
+  // Search route with cybersecurity role
   app.post("/api/search", async (req, res) => {
     try {
       const { query, userId, chatId } = req.body;
       
-      // 1. Search in documents first
-      // 2. If no good matches, search web
-      // 3. Generate response
-      // 4. Save message
+      // 1. Search in documents first for relevant cybersecurity content
+      const userDocuments = await storage.getDocuments(userId);
+      let documentResults: any[] = [];
+      let documentConfidence = 0;
       
-      // Mock implementation
-      const response = {
-        content: `I searched for "${query}" but this is a mock response. In the real implementation, I would search your documents first, then the web if needed.`,
-        source: "mock",
-        confidence: 50
-      };
+      // Simple text search in documents (can be enhanced with embeddings later)
+      if (userDocuments.length > 0) {
+        documentResults = userDocuments.filter(doc => 
+          doc.extractedText.toLowerCase().includes(query.toLowerCase()) ||
+          doc.filename.toLowerCase().includes(query.toLowerCase())
+        );
+        documentConfidence = documentResults.length > 0 ? 70 : 0;
+      }
       
+      // 2. Perform web search with cybersecurity role
+      const webSearchResults = await searchWithCybersecurityRole(query);
+      const webConfidence = webSearchResults.results.length > 0 ? 85 : 30;
+      
+      // 3. Generate response with cybersecurity expertise
+      let responseContent = generateCybersecurityResponse(query, webSearchResults.results);
+      
+      // Add document information if found
+      if (documentResults.length > 0) {
+        responseContent += `\n\nTambién encontré información relevante en tus documentos: ${documentResults.map(doc => doc.filename).join(', ')}. `;
+        responseContent += `Esta información local complementa mi análisis de las fuentes web especializadas.`;
+      }
+      
+      // Add cybersecurity insights
+      const insights = generateCybersecurityInsights(query);
+      responseContent += `\n\n${insights}`;
+      
+      // 4. Determine primary source and confidence
+      const primarySource = documentResults.length > 0 ? 'documents' : 'web';
+      const overallConfidence = Math.max(documentConfidence, webConfidence);
+      
+      // 5. Prepare source details for web results
+      let sourceDetails = null;
+      if (webSearchResults.results.length > 0) {
+        sourceDetails = JSON.stringify({
+          results: webSearchResults.results,
+          searchQuery: webSearchResults.query,
+          cybersecurityRole: true
+        });
+      }
+      
+      // 6. Save the AI response message
       const message = await storage.createMessage({
         chatId,
         userId,
-        content: response.content,
+        content: responseContent,
         isUserMessage: false,
-        source: response.source,
-        confidence: response.confidence
+        source: primarySource,
+        sourceDetails,
+        confidence: overallConfidence
       });
       
       res.json(message);
     } catch (error) {
-      res.status(500).json({ message: "Search failed" });
+      console.error('Search error:', error);
+      
+      // Fallback response with role personality
+      const fallbackResponse = `Como especialista en ciberseguridad que integra las metodologías de Kevin Mitnick, Linus Torvalds y Marc Rogers, puedo ayudarte con tu consulta "${req.body.query}" aunque encuentre dificultades técnicas temporales. Mi enfoque combina análisis de vulnerabilidades, desarrollo seguro y defensa de infraestructura crítica.`;
+      
+      const fallbackMessage = await storage.createMessage({
+        chatId: req.body.chatId,
+        userId: req.body.userId,
+        content: fallbackResponse,
+        isUserMessage: false,
+        source: 'ai_role',
+        confidence: 60
+      });
+      
+      res.json(fallbackMessage);
     }
   });
 

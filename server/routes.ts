@@ -3,6 +3,7 @@ import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { insertUserSchema, insertDocumentSchema, insertChatSchema, insertMessageSchema } from "@shared/schema";
 import { searchWithCybersecurityRole, generateCybersecurityResponse, generateCybersecurityInsights } from "./webSearch";
+import { pdfService } from "./pdfService";
 import multer from "multer";
 import fs from "fs";
 import path from "path";
@@ -10,6 +11,23 @@ import { fileURLToPath } from "url";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Helper function for cosine similarity calculation
+function calculateCosineSimilarity(a: number[], b: number[]): number {
+  if (a.length !== b.length) {
+    return 0;
+  }
+  
+  const dotProduct = a.reduce((sum, val, i) => sum + val * b[i], 0);
+  const magnitudeA = Math.sqrt(a.reduce((sum, val) => sum + val * val, 0));
+  const magnitudeB = Math.sqrt(b.reduce((sum, val) => sum + val * val, 0));
+  
+  if (magnitudeA === 0 || magnitudeB === 0) {
+    return 0;
+  }
+  
+  return dotProduct / (magnitudeA * magnitudeB);
+}
 
 // Configure multer for file uploads
 const upload = multer({ 
@@ -80,30 +98,61 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "No files uploaded" });
       }
 
+      // Initialize PDF service if not already done
+      await pdfService.initialize();
+
       const documents = [];
       
       for (const file of files) {
-        // In a real implementation, you would:
-        // 1. Extract text using pdf-parse
-        // 2. Generate embeddings using @xenova/transformers
-        // 3. Store embeddings in database
-        
-        const mockExtractedText = `Extracted text from ${file.originalname}`;
-        
-        const document = await storage.createDocument({
-          userId,
-          filename: file.originalname,
-          category,
-          extractedText: mockExtractedText,
-          filePath: file.path
-        });
-        
-        documents.push(document);
+        try {
+          console.log(`Processing PDF: ${file.originalname}`);
+          
+          // 1. Extract text from PDF
+          const extractedText = await pdfService.extractTextFromPDF(file.path);
+          console.log(`Extracted ${extractedText.length} characters from ${file.originalname}`);
+          
+          // 2. Enhance text for cybersecurity context
+          const enhancedText = pdfService.enhanceTextForCybersecurity(extractedText);
+          
+          // 3. Generate embeddings for the extracted text
+          const embedding = await pdfService.generateEmbedding(enhancedText);
+          console.log(`Generated embedding for ${file.originalname}`);
+          
+          // 4. Create document record with embeddings
+          const document = await storage.createDocument({
+            userId,
+            filename: file.originalname,
+            category,
+            extractedText: enhancedText,
+            filePath: file.path
+          });
+          
+          // Store the embedding separately (in real implementation, this would go to the database)
+          (document as any).embeddings = embedding;
+          
+          documents.push(document);
+          
+          console.log(`Successfully processed ${file.originalname}`);
+        } catch (fileError: any) {
+          console.error(`Error processing ${file.originalname}:`, fileError);
+          
+          // Create document record even if processing fails, with basic info
+          const document = await storage.createDocument({
+            userId,
+            filename: file.originalname,
+            category,
+            extractedText: `Error processing PDF: ${fileError.message}. Manual review required.`,
+            filePath: file.path
+          });
+          
+          documents.push(document);
+        }
       }
       
       res.json(documents);
-    } catch (error) {
-      res.status(500).json({ message: "Failed to upload documents" });
+    } catch (error: any) {
+      console.error('Upload error:', error);
+      res.status(500).json({ message: `Failed to upload documents: ${error.message}` });
     }
   });
 
@@ -182,13 +231,44 @@ export async function registerRoutes(app: Express): Promise<Server> {
       let documentResults: any[] = [];
       let documentConfidence = 0;
       
-      // Simple text search in documents (can be enhanced with embeddings later)
       if (userDocuments.length > 0) {
-        documentResults = userDocuments.filter(doc => 
-          doc.extractedText.toLowerCase().includes(query.toLowerCase()) ||
-          doc.filename.toLowerCase().includes(query.toLowerCase())
-        );
-        documentConfidence = documentResults.length > 0 ? 70 : 0;
+        try {
+          // Initialize PDF service for embeddings
+          await pdfService.initialize();
+          
+          // Generate embedding for the search query
+          const queryEmbedding = await pdfService.generateEmbedding(query);
+          
+          // Get documents with embeddings and calculate similarity
+          const documentsWithSimilarity = userDocuments
+            .filter(doc => (doc as any).embeddings) // Only documents with embeddings
+            .map(doc => {
+              const similarity = calculateCosineSimilarity(queryEmbedding, (doc as any).embeddings);
+              return { ...doc, similarity };
+            })
+            .filter(doc => doc.similarity > 0.2) // Only reasonably similar documents
+            .sort((a, b) => b.similarity - a.similarity);
+          
+          // Fallback to text search if no semantic matches
+          if (documentsWithSimilarity.length === 0) {
+            documentResults = userDocuments.filter(doc => 
+              doc.extractedText.toLowerCase().includes(query.toLowerCase()) ||
+              doc.filename.toLowerCase().includes(query.toLowerCase())
+            );
+            documentConfidence = documentResults.length > 0 ? 60 : 0;
+          } else {
+            documentResults = documentsWithSimilarity.slice(0, 3); // Top 3 most similar
+            documentConfidence = Math.min(95, Math.max(70, documentsWithSimilarity[0].similarity * 100));
+          }
+        } catch (error) {
+          console.error('Error in semantic search:', error);
+          // Fallback to simple text search
+          documentResults = userDocuments.filter(doc => 
+            doc.extractedText.toLowerCase().includes(query.toLowerCase()) ||
+            doc.filename.toLowerCase().includes(query.toLowerCase())
+          );
+          documentConfidence = documentResults.length > 0 ? 60 : 0;
+        }
       }
       
       // 2. Perform web search with cybersecurity role
@@ -200,8 +280,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       // Add document information if found
       if (documentResults.length > 0) {
-        responseContent += `\n\nTambién encontré información relevante en tus documentos: ${documentResults.map(doc => doc.filename).join(', ')}. `;
-        responseContent += `Esta información local complementa mi análisis de las fuentes web especializadas.`;
+        responseContent += `\n\n📚 **Conocimiento de tus documentos PDF:**\n`;
+        documentResults.forEach((doc: any, index: number) => {
+          const similarityText = doc.similarity ? ` (similaridad: ${(doc.similarity * 100).toFixed(1)}%)` : '';
+          responseContent += `${index + 1}. **${doc.filename}**${similarityText}\n`;
+          
+          // Add relevant excerpt if available
+          if (doc.extractedText && doc.extractedText.length > 100) {
+            const excerpt = doc.extractedText.substring(0, 200) + '...';
+            responseContent += `   📄 *Contenido relevante:* ${excerpt}\n`;
+          }
+        });
+        responseContent += `\nEsta información especializada de tus documentos complementa perfectamente mi análisis basado en las metodologías de Mitnick, Torvalds y Rogers.`;
       }
       
       // Add cybersecurity insights
